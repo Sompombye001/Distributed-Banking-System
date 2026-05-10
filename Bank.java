@@ -1,136 +1,283 @@
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 public class Bank {
+
     private final Map<Integer, Account> accounts = new HashMap<>();
 
-    public synchronized String createAccount(int id, String name, double balance) {
-        if (accounts.containsKey(id)) return "Account already exists";
+    // =========================
+    // CREATE ACCOUNT
+    // =========================
+    public synchronized String createAccount(
+            int id,
+            String name,
+            double balance) {
+
+        if (accounts.containsKey(id)) {
+            return "Account already exists";
+        }
+
         accounts.put(id, new Account(id, name, balance));
-        return "Account created";
+
+        return "Account created successfully";
     }
 
+    // =========================
+    // DEPOSIT
+    // =========================
     public String deposit(int id, double amount) {
+
         Account acc = accounts.get(id);
-        if (acc == null) return "Account not found";
+
+        if (acc == null) {
+            return "Account not found";
+        }
 
         acc.lock.lock();
+
         try {
+
             acc.balance += amount;
-            return "Deposited. Balance: " + acc.balance;
+
+            return "Deposit successful. Balance: " + acc.balance;
+
         } finally {
+
             acc.lock.unlock();
         }
     }
 
+    // =========================
+    // WITHDRAW
+    // =========================
     public String withdraw(int id, double amount) {
+
         Account acc = accounts.get(id);
-        if (acc == null) return "Account not found";
+
+        if (acc == null) {
+            return "Account not found";
+        }
 
         acc.lock.lock();
+
         try {
-            if (acc.balance < amount) return "Insufficient funds";
+
+            if (acc.balance < amount) {
+                return "Insufficient funds";
+            }
+
             acc.balance -= amount;
-            return "Withdrawn. Balance: " + acc.balance;
+
+            return "Withdraw successful. Balance: " + acc.balance;
+
         } finally {
+
             acc.lock.unlock();
         }
     }
 
-    public String transfer(int from, int to, double amount) {
-        Account a = accounts.get(from);
-        Account b = accounts.get(to);
+    // =========================
+    // LOCAL TRANSFER
+    // =========================
+    public String transfer(
+            int from,
+            int to,
+            double amount) {
 
-        if (a == null || b == null) return "Account not found";
+        Account sender = accounts.get(from);
+        Account receiver = accounts.get(to);
 
-        Account first = (from < to) ? a : b;
-        Account second = (from < to) ? b : a;
+        if (sender == null || receiver == null) {
+            return "Account not found";
+        }
 
-        first.lock.lock();
-        second.lock.lock();
+        // Deadlock prevention using lock ordering
+        Account first = (from < to) ? sender : receiver;
+        Account second = (from < to) ? receiver : sender;
+
+        boolean firstLocked = false;
+        boolean secondLocked = false;
 
         try {
-            if (a.balance < amount) return "Insufficient funds";
-            a.balance -= amount;
-            b.balance += amount;
+
+            // Deadlock timeout handling
+            firstLocked = first.lock.tryLock(5, TimeUnit.SECONDS);
+
+            if (!firstLocked) {
+                return "Transaction timeout";
+            }
+
+            secondLocked = second.lock.tryLock(5, TimeUnit.SECONDS);
+
+            if (!secondLocked) {
+                return "Transaction timeout";
+            }
+
+            // Transaction consistency
+            if (sender.balance < amount) {
+                return "Insufficient funds";
+            }
+
+            // Commit transaction
+            sender.balance -= amount;
+            receiver.balance += amount;
+
             return "Transfer successful";
+
+        } catch (InterruptedException e) {
+
+            return "Transaction interrupted";
+
         } finally {
-            second.lock.unlock();
-            first.lock.unlock();
+
+            if (secondLocked) {
+                second.lock.unlock();
+            }
+
+            if (firstLocked) {
+                first.lock.unlock();
+            }
         }
     }
 
+    // =========================
+    // CHECK BALANCE
+    // =========================
     public String checkBalance(int id) {
+
         Account acc = accounts.get(id);
-        if (acc == null) return "Account not found";
+
+        if (acc == null) {
+            return "Account not found";
+        }
+
         return "Balance: " + acc.balance;
     }
-    public String remoteTransfer1(
-        int fromAccount,
-        int toAccount,
-        double amount,
-        String remoteHost,
-        int remotePort) {
 
-    
-    String withdrawResult = withdraw(fromAccount, amount);
+    // =========================
+    // TWO-PHASE COMMIT
+    // DISTRIBUTED TRANSFER
+    // =========================
+    public String remoteTransfer(
+            int fromAccount,
+            int toAccount,
+            double amount,
+            String remoteHost,
+            int remotePort) {
 
-    if (!withdrawResult.contains("successful")) {
-        return "Transfer failed: Unable to withdraw";
+        Account sender = accounts.get(fromAccount);
+
+        if (sender == null) {
+            return "Source account not found";
+        }
+
+        sender.lock.lock();
+
+        try {
+
+            // =========================
+            // PREPARE PHASE
+            // =========================
+
+            if (sender.balance < amount) {
+                return "Insufficient funds";
+            }
+
+            String prepareResponse =
+                    ServerCommunicator.sendMessage(
+
+                            remoteHost,
+                            remotePort,
+
+                            "PREPARE "
+                                    + toAccount + " "
+                                    + amount
+                    );
+
+            if (!prepareResponse.equals("READY")) {
+
+                return "Transaction aborted during PREPARE";
+            }
+
+            // =========================
+            // LOCAL WITHDRAW
+            // =========================
+
+            sender.balance -= amount;
+
+            // =========================
+            // COMMIT PHASE
+            // =========================
+
+            String commitResponse =
+                    ServerCommunicator.sendMessage(
+
+                            remoteHost,
+                            remotePort,
+
+                            "COMMIT "
+                                    + toAccount + " "
+                                    + amount
+                    );
+
+            // =========================
+            // ROLLBACK IF FAILURE
+            // =========================
+
+            if (!commitResponse.equals("COMMIT_OK")) {
+
+                sender.balance += amount;
+
+                return "Transaction rolled back";
+            }
+
+            return "Distributed transfer successful";
+
+        } finally {
+
+            sender.lock.unlock();
+        }
     }
 
+    // =========================
+    // PREPARE TRANSACTION
+    // =========================
+    public String prepareTransaction(
+            int accountId,
+            double amount) {
 
-    String response = ServerCommunicator.sendMessage(
-            remoteHost,
-            remotePort,
-            "REMOTE_DEPOSIT " + toAccount + " " + amount
-    );
+        Account acc = accounts.get(accountId);
 
-    
-    if (response.equals("SERVER_UNAVAILABLE")) {
+        if (acc == null) {
+            return "ABORT";
+        }
 
-        
+        return "READY";
+    }
+
+    // =========================
+    // COMMIT TRANSACTION
+    // =========================
+    public String commitTransaction(
+            int accountId,
+            double amount) {
+
+        return deposit(accountId, amount)
+                .contains("successful")
+                ? "COMMIT_OK"
+                : "COMMIT_FAILED";
+    }
+
+    // =========================
+    // ROLLBACK TRANSACTION
+    // =========================
+    public String rollbackTransaction(
+            int fromAccount,
+            double amount) {
+
         deposit(fromAccount, amount);
 
-        return "Transfer failed: Remote server unavailable";
+        return "ROLLBACK_SUCCESS";
     }
-
-    
-    return "Distributed transfer successful";
-}
-public String remoteTransfer(
-    int fromAccount,
-    int toAccount,
-    double amount,
-    String remoteHost,
-    int remotePort) {
-
-// Withdraw locally
-String withdrawResult = withdraw(fromAccount, amount);
-
-if (!withdrawResult.contains("successful")) {
-
-    return "Transfer failed: Insufficient balance";
-}
-
-// Contact remote server
-String response = ServerCommunicator.sendMessage(
-
-        remoteHost,
-        remotePort,
-        "REMOTE_DEPOSIT " + toAccount + " " + amount
-);
-
-// Failure handling
-if (response.equals("SERVER_UNAVAILABLE")) {
-
-    // rollback
-    deposit(fromAccount, amount);
-
-    return "Transfer failed: Remote server unavailable";
-}
-
-return "Distributed transfer successful";
-}
-
 }

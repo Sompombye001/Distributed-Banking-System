@@ -7,42 +7,123 @@ public class Server {
     private String serverName;
     private Bank bank;
 
-    public Server(String serverName, int port) {
+    // =========================
+    // CONSTRUCTOR
+    // =========================
+    public Server(
+            String serverName,
+            int port) {
+
         this.serverName = serverName;
         this.port = port;
         this.bank = new Bank();
     }
 
+    // =========================
+    // START SERVER
+    // =========================
     public void startServer() {
 
-        System.out.println(serverName + " running on port " + port);
+        System.out.println(
+                "================================="
+        );
 
-        try (ServerSocket serverSocket = new ServerSocket(port)) {
+        System.out.println(
+                serverName + " started on port " + port
+        );
+
+        System.out.println(
+                "Distributed Banking Server Running..."
+        );
+
+        System.out.println(
+                "================================="
+        );
+
+        try (
+
+                ServerSocket serverSocket =
+                        new ServerSocket(port)
+
+        ) {
 
             while (true) {
 
-                Socket client = serverSocket.accept();
+                // =========================
+                // ACCEPT CLIENT CONNECTION
+                // =========================
+                Socket client =
+                        serverSocket.accept();
 
-                System.out.println(serverName + ": Client connected");
+                System.out.println(
 
-                new Thread(
-                        new ClientHandler(client, bank)
-                ).start();
+                        "[" + serverName + "] "
+                                + "Client connected: "
+                                + client.getInetAddress()
+                );
+
+                // =========================
+                // MULTITHREADING
+                // =========================
+                Thread clientThread = new Thread(
+
+                        new ClientHandler(
+                                client,
+                                bank
+                        )
+                );
+
+                clientThread.start();
             }
 
         } catch (Exception e) {
+
+            System.out.println(
+                    "[" + serverName + "] Server error"
+            );
 
             e.printStackTrace();
         }
     }
 
+    // =========================
+    // MAIN METHOD
+    // =========================
     public static void main(String[] args) {
 
-        String name = args[0];
-        int port = Integer.parseInt(args[1]);
+        // =========================
+        // VALIDATION
+        // =========================
+        if (args.length < 2) {
 
-        Server server = new Server(name, port);
+            System.out.println(
+                    "Usage: java Server <ServerName> <Port>"
+            );
 
-        server.startServer();
+            System.out.println(
+                    "Example: java Server ServerA 5000"
+            );
+
+            return;
+        }
+
+        try {
+
+            String name = args[0];
+
+            int port =
+                    Integer.parseInt(args[1]);
+
+            Server server =
+                    new Server(name, port);
+
+            server.startServer();
+
+        } catch (NumberFormatException e) {
+
+            System.out.println(
+                    "Invalid port number"
+            );
+        }
     }
 }
